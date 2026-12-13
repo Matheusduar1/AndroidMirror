@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>AndroidMirror</AssemblyName>
+    <RootNamespace>AndroidMirror</RootNamespace>
+    <Version>1.0.0</Version>
+    <Title>PulseMirror</Title>
+    <Product>PulseMirror</Product>
+    <Description>Espelhamento de tela e captura de áudio Android para Windows</Description>
+    <Authors>Matheus Duarte</Authors>
+    <Company>Matheus Duarte</Company>
+    <Copyright>Copyright © Matheus Duarte</Copyright>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.*" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Update="Resources\pulsemirror-agent.jar" CopyToOutputDirectory="PreserveNewest" Condition="Exists('Resources\pulsemirror-agent.jar')" />
+    <Content Update="wwwroot\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

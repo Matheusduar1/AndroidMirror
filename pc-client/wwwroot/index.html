@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PulseMirror — Android + Áudio</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-dot"></div>
+        <div>
+          <h1>PulseMirror</h1>
+          <span class="subtitle">Espelhamento Android + Áudio</span>
+        </div>
+      </div>
+
+      <section class="card">
+        <div class="card-header">
+          <h2>Dispositivos</h2>
+          <button id="btnRefresh" class="btn-ghost" title="Atualizar lista">Atualizar</button>
+        </div>
+        <select id="deviceSelect" class="input-select"></select>
+        <div class="row gap-sm">
+          <button id="btnWifiUsb" class="btn-secondary flex-1" title="Ativar ADB Wi-Fi a partir do cabo USB">Wi-Fi via USB</button>
+          <button id="btnToggleIp" class="btn-ghost">IP / Parear</button>
+        </div>
+
+        <div id="wifiPanel" class="wifi-panel hidden">
+          <div class="field-label">Conectar por IP (ex: 192.168.1.50:5555)</div>
+          <div class="row gap-sm">
+            <input id="wifiEndpoint" type="text" class="input-text flex-1" placeholder="192.168.1.50:5555" />
+            <button id="btnConnectIp" class="btn-secondary">Conectar</button>
+          </div>
+          <div class="field-label">Pareamento Android 11+ (IP:porta + código)</div>
+          <div class="row gap-sm">
+            <input id="pairEndpoint" type="text" class="input-text flex-1" placeholder="IP:porta" />
+            <input id="pairCode" type="text" class="input-text code-input" placeholder="Código" />
+          </div>
+          <button id="btnPairWifi" class="btn-ghost full-width">Parear Dispositivo</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2>Áudio</h2>
+          <span id="audioBadge" class="badge">Desligado</span>
+        </div>
+        <select id="audioModeSelect" class="input-select">
+          <option value="output" selected>Áudio Interno (Android 11+)</option>
+          <option value="dup">Áudio Interno (PC + Celular)</option>
+          <option value="mic">Microfone do Celular</option>
+          <option value="none">Sem Áudio (Apenas Vídeo)</option>
+        </select>
+        <div class="row gap-sm align-center">
+          <button id="btnMute" class="btn-secondary">Som Ativo</button>
+          <input id="volumeSlider" type="range" min="0" max="150" value="100" class="slider flex-1" />
+          <span id="volumeValue" class="mono-sm">100%</span>
+        </div>
+        <div class="vu-track" title="Nível de áudio em tempo real">
+          <div id="vuFill" class="vu-fill"></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2>Qualidade do Vídeo</h2>
+        </div>
+        <select id="qualitySelect" class="input-select">
+          <option value="fast">Rápido (720p · 4 Mbps · 60 FPS)</option>
+          <option value="balanced" selected>Equilibrado (1080p · 8 Mbps · 60 FPS)</option>
+          <option value="max">Máximo (Nativo · 16 Mbps · 60 FPS)</option>
+        </select>
+        <button id="btnConnect" class="btn-primary full-width">Iniciar Espelhamento</button>
+      </section>
+
+      <section class="card stats-card">
+        <div class="stat-row"><span>Status</span><strong id="statusText">Pronto</strong></div>
+        <div class="stat-row"><span>Modelo</span><strong id="modelText">—</strong></div>
+        <div class="stat-row"><span>Resolução</span><strong id="resText">—</strong></div>
+        <div class="stat-row"><span>Taxa</span><strong id="rateText">0 FPS · 0.0 Mbps</strong></div>
+      </section>
+    </aside>
+
+    <main class="stage-area">
+      <div class="stage-wrap">
+        <div id="placeholder" class="placeholder">
+          <div class="placeholder-icon">📱</div>
+          <h3>Conecte seu Android por USB ou Wi-Fi</h3>
+          <p>Ative a <strong>Depuração USB</strong> nas Opções do Desenvolvedor, selecione o aparelho ao lado e clique em <strong>Iniciar Espelhamento</strong>.</p>
+          <p id="decoderCheck" class="decoder-note"></p>
+        </div>
+
+        <canvas id="screenCanvas" class="hidden" tabindex="0"></canvas>
+
+        <div class="quick-bar">
+          <button class="qbtn" data-key="26" title="Botão Power">⏻</button>
+          <button class="qbtn" data-key="24" title="Aumentar Volume">🔊</button>
+          <button class="qbtn" data-key="25" title="Diminuir Volume">🔉</button>
+          <div class="qsep"></div>
+          <button id="btnScreenshot" class="qbtn" title="Salvar captura PNG">📷</button>
+          <button id="btnFullscreen" class="qbtn" title="Tela Cheia">⛶</button>
+          <div class="qsep"></div>
+          <button class="qbtn" data-key="4" title="Voltar (Botão Direito)">◀</button>
+          <button class="qbtn" data-key="3" title="Início (Botão do Meio)">●</button>
+          <button class="qbtn" data-key="187" title="Apps Recentes">■</button>
+        </div>
+      </div>
+
+      <div id="toastBox" class="toast-box hidden"></div>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
