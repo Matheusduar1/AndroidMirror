@@ -1,0 +1,40 @@
+name: Release
+
+# Publica um release quando uma tag vX.Y.Z e enviada:
+#   git tag v1.1.0
+#   git push origin v1.1.0
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Conferir se a tag bate com a versao do projeto
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content pc-client/AndroidMirror.csproj -Raw)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME nao corresponde a versao $version do csproj." }
+
+      - name: Gerar pacotes
+        shell: pwsh
+        run: ./release.ps1
+
+      - name: Publicar release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = Get-ChildItem dist -File | Where-Object { $_.Extension -in ".exe", ".zip", ".txt" } | ForEach-Object FullName
+          gh release create $env:GITHUB_REF_NAME @files --verify-tag --title "PulseMirror $env:GITHUB_REF_NAME" --notes-file dist/release-notes.md
+          if ($LASTEXITCODE -ne 0) { exit 1 }

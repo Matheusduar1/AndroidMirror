@@ -1,28 +1,49 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
     <TargetFramework>net10.0-windows</TargetFramework>
-    <OutputType>Exe</OutputType>
+    <OutputType>WinExe</OutputType>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>AndroidMirror</AssemblyName>
     <RootNamespace>AndroidMirror</RootNamespace>
-    <Version>1.0.0</Version>
+    <CompressionEnabled>false</CompressionEnabled>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <SatelliteResourceLanguages>pt-BR;en</SatelliteResourceLanguages>
+    <Version>1.1.0</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Title>PulseMirror</Title>
     <Product>PulseMirror</Product>
-    <Description>Espelhamento de tela e captura de áudio Android para Windows</Description>
+    <Description>PulseMirror</Description>
     <Authors>Matheus Duarte</Authors>
     <Company>Matheus Duarte</Company>
     <Copyright>Copyright © Matheus Duarte</Copyright>
   </PropertyGroup>
 
+  <!-- dotnet publish gera um executavel unico que nao exige .NET instalado (ver release.ps1) -->
+  <PropertyGroup Condition="'$(_IsPublishing)' == 'true'">
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+
   <ItemGroup>
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.*" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4443.33" />
   </ItemGroup>
 
   <ItemGroup>
-    <Content Update="Resources\pulsemirror-agent.jar" CopyToOutputDirectory="PreserveNewest" Condition="Exists('Resources\pulsemirror-agent.jar')" />
-    <Content Update="wwwroot\**" CopyToOutputDirectory="PreserveNewest" />
+    <!-- .jar nao e Content por padrao: sem o Include ele ficaria fora do pacote -->
+    <None Remove="Resources\pulsemirror-agent.jar" />
+    <Content Include="Resources\pulsemirror-agent.jar" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <Content Update="wwwroot\**" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
+
+  <!-- O app usa so WinForms; a referencia WPF do pacote causa conflito de versao do WindowsBase (MSB3277) -->
+  <Target Name="RemoveWebView2Wpf" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
 </Project>

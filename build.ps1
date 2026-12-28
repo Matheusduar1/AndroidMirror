@@ -86,7 +86,7 @@ New-Item -ItemType Directory -Force -Path $ClassesDir | Out-Null
 New-Item -ItemType Directory -Force -Path $ResourcesDir | Out-Null
 
 $JavaFiles = Get-ChildItem -Path $JavaSrcDir -Recurse -Filter "*.java" | Select-Object -ExpandProperty FullName
-& (Join-Path $JdkHome "bin\javac.exe") -encoding UTF-8 -source 11 -target 11 -cp $AndroidJar -d $ClassesDir @JavaFiles
+& (Join-Path $JdkHome "bin\javac.exe") -encoding UTF-8 --release 11 -cp $AndroidJar -d $ClassesDir @JavaFiles
 if ($LASTEXITCODE -ne 0) {
     throw "Falha na compilacao javac."
 }

@@ -1,0 +1,16 @@
+﻿PulseMirror - veja e controle seu Android no PC, com som
+
+COMO USAR
+1. No celular: Configurações > Sobre o telefone > toque 7 vezes em "Número da versão".
+2. Em Opções do desenvolvedor, ative a "Depuração USB".
+3. Ligue o cabo USB e toque em "Permitir" no aviso que aparece no celular.
+4. Abra o AndroidMirror.exe e clique em "Iniciar Espelhamento".
+
+Mantenha as pastas platform-tools, Resources e wwwroot junto do AndroidMirror.exe.
+Não é preciso instalar .NET, ADB nem nenhum aplicativo no celular.
+
+Xiaomi, Redmi e POCO: ative também "Depuração USB (Configurações de segurança)"
+para controlar o celular pelo PC.
+
+Ajuda e novas versões: https://github.com/Matheusduar1/AndroidMirror
+O ADB incluído é do Android Open Source Project (licenças em platform-tools\NOTICE.txt).

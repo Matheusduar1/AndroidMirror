@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Net.Sockets;
 using System.Net.WebSockets;
@@ -29,6 +30,7 @@ namespace AndroidMirror
 
         private readonly AdbService _adb;
         private readonly WaveOutAudioPlayer _audioPlayer;
+        private readonly AppSettings? _settings;
         private readonly ConcurrentDictionary<Guid, WebSocketClient> _clients = new();
         private readonly SemaphoreSlim _sessionLock = new(1, 1);
         private readonly SemaphoreSlim _writeLock = new(1, 1);
@@ -66,10 +68,17 @@ namespace AndroidMirror
             public WebSocketClient(WebSocket socket) => Socket = socket;
         }
 
-        public MirrorSessionManager(AdbService adb, WaveOutAudioPlayer audioPlayer)
+        /// <param name="settings">Preferencias persistidas; null nos modos de teste, que nao gravam nada em disco.</param>
+        public MirrorSessionManager(AdbService adb, WaveOutAudioPlayer audioPlayer, AppSettings? settings = null)
         {
             _adb = adb;
             _audioPlayer = audioPlayer;
+            _settings = settings;
+            if (settings != null)
+            {
+                _audioPlayer.Volume = settings.Volume / 100.0f;
+                _audioPlayer.Muted = settings.Muted;
+            }
             _telemetryTimer = new Timer(_ => _ = SendTelemetryTickAsync(), null, 200, 150);
         }
 
@@ -100,7 +109,7 @@ namespace AndroidMirror
                     audioMode = _audioMode,
                     volume = Math.Round(_audioPlayer.Volume * 100),
                     muted = _audioPlayer.Muted,
-                    secureContextHint = true
+                    settings = _settings
                 }, ct);
 
                 if (_connected && _lastVideoConfig != null)
@@ -145,8 +154,8 @@ namespace AndroidMirror
             catch (WebSocketException) { }
             finally
             {
+                // SendLock nao e descartado: um broadcast em andamento ainda pode estar esperando por ele.
                 _clients.TryRemove(id, out _);
-                client.SendLock.Dispose();
             }
         }
 
@@ -265,8 +274,26 @@ namespace AndroidMirror
             await ForwardBinaryCommandToAndroidAsync(new[] { CmdRequestIdr });
         }
 
+        /// <summary>Encerra a sessao apenas se ela ainda for a dona do stream que caiu.</summary>
+        private async Task DisconnectIfCurrentAsync(NetworkStream stream)
+        {
+            await _sessionLock.WaitAsync();
+            try
+            {
+                if (ReferenceEquals(_stream, stream))
+                {
+                    await DisconnectInternalAsync();
+                }
+            }
+            finally
+            {
+                _sessionLock.Release();
+            }
+        }
+
         private async Task DisconnectInternalAsync()
         {
+            bool wasConnected = _connected;
             _connected = false;
             _activeSerial = null;
             _videoWidth = 0;
@@ -299,17 +326,20 @@ namespace AndroidMirror
             _readCts?.Dispose();
             _readCts = null;
 
-            await BroadcastJsonAsync(new { type = "state", connected = false });
+            if (wasConnected)
+            {
+                await BroadcastJsonAsync(new { type = "state", connected = false });
+            }
         }
 
         private async Task HandleJsonCommandAsync(WebSocketClient client, string json, CancellationToken ct)
         {
-            using JsonDocument doc = JsonDocument.Parse(json);
-            JsonElement root = doc.RootElement;
-            string cmd = root.TryGetProperty("cmd", out var cmdProp) ? cmdProp.GetString() ?? "" : "";
-
             try
             {
+                using JsonDocument doc = JsonDocument.Parse(json);
+                JsonElement root = doc.RootElement;
+                string cmd = root.TryGetProperty("cmd", out var cmdProp) ? cmdProp.GetString() ?? "" : "";
+
                 switch (cmd)
                 {
                     case "listDevices":
@@ -334,18 +364,24 @@ namespace AndroidMirror
                     case "enableWifi":
                     {
                         string serial = root.GetProperty("serial").GetString() ?? "";
-                        string info = await _adb.EnableWifiFromUsbAsync(serial, ct);
-                        await SendJsonToClientAsync(client, new { type = "toast", message = $"Wi-Fi conectado: {info}" }, ct);
-                        await SendDeviceListToClientAsync(client, ct);
+                        RunInBackground(client, async () =>
+                        {
+                            string target = await _adb.EnableWifiFromUsbAsync(serial, ct);
+                            RememberWifiEndpoint(target);
+                            return $"Wi-Fi ativado em {target}. Já pode desconectar o cabo.";
+                        }, ct);
                         break;
                     }
 
                     case "connectWifi":
                     {
                         string endpoint = root.GetProperty("endpoint").GetString() ?? "";
-                        string msg = await _adb.ConnectWifiAsync(endpoint, ct);
-                        await SendJsonToClientAsync(client, new { type = "toast", message = msg }, ct);
-                        await SendDeviceListToClientAsync(client, ct);
+                        RunInBackground(client, async () =>
+                        {
+                            string msg = await _adb.ConnectWifiAsync(endpoint, ct);
+                            RememberWifiEndpoint(endpoint);
+                            return msg;
+                        }, ct);
                         break;
                     }
 
@@ -353,9 +389,7 @@ namespace AndroidMirror
                     {
                         string endpoint = root.GetProperty("endpoint").GetString() ?? "";
                         string code = root.GetProperty("code").GetString() ?? "";
-                        string msg = await _adb.PairWifiAsync(endpoint, code, ct);
-                        await SendJsonToClientAsync(client, new { type = "toast", message = msg }, ct);
-                        await SendDeviceListToClientAsync(client, ct);
+                        RunInBackground(client, () => _adb.PairWifiAsync(endpoint, code, ct), ct);
                         break;
                     }
 
@@ -386,6 +420,17 @@ namespace AndroidMirror
                         break;
                     }
 
+                    case "saveSettings":
+                    {
+                        if (_settings != null)
+                        {
+                            _settings.Quality = root.GetProperty("quality").GetString() ?? _settings.Quality;
+                            _settings.AudioMode = AdbService.NormalizeAudioMode(root.GetProperty("audioMode").GetString());
+                            SaveSettings();
+                        }
+                        break;
+                    }
+
                     case "setMute":
                     {
                         _audioPlayer.Muted = root.GetProperty("muted").GetBoolean();
@@ -396,6 +441,51 @@ namespace AndroidMirror
             catch (Exception ex)
             {
                 await SendJsonToClientAsync(client, new { type = "error", message = ex.Message }, ct);
+            }
+        }
+
+        /// <summary>
+        /// Comandos de rede do ADB podem levar varios segundos; rodam fora do loop de recebimento
+        /// para nao travar toque e teclado enquanto isso.
+        /// </summary>
+        private void RunInBackground(WebSocketClient client, Func<Task<string>> action, CancellationToken ct)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    string message = await action();
+                    await SendJsonToClientAsync(client, new { type = "toast", message }, ct);
+                    await SendDeviceListToClientAsync(client, ct);
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception ex)
+                {
+                    await SendJsonToClientAsync(client, new { type = "error", message = ex.Message }, CancellationToken.None);
+                }
+            }, CancellationToken.None);
+        }
+
+        private void RememberWifiEndpoint(string endpoint)
+        {
+            if (_settings != null)
+            {
+                _settings.WifiEndpoint = endpoint.Trim();
+                SaveSettings();
+            }
+        }
+
+        private void SaveSettings()
+        {
+            if (_settings == null)
+            {
+                return;
+            }
+            lock (_settings)
+            {
+                _settings.Volume = (int)Math.Round(_audioPlayer.Volume * 100);
+                _settings.Muted = _audioPlayer.Muted;
+                _settings.Save();
             }
         }
 
@@ -492,14 +582,14 @@ namespace AndroidMirror
             {
                 if (!ct.IsCancellationRequested)
                 {
-                    await BroadcastJsonAsync(new { type = "warn", message = $"Conexao encerrada: {ex.Message}" });
+                    await BroadcastJsonAsync(new { type = "warn", message = $"Conexão encerrada: {ex.Message}" });
                 }
             }
             finally
             {
-                if (_connected && !ct.IsCancellationRequested)
+                if (!ct.IsCancellationRequested)
                 {
-                    _ = Task.Run(DisconnectAsync);
+                    _ = Task.Run(() => DisconnectIfCurrentAsync(stream));
                 }
             }
         }
@@ -534,6 +624,7 @@ namespace AndroidMirror
         }
 
         private int _telemetryTickCount;
+        private long _windowStart = Stopwatch.GetTimestamp();
 
         private async Task SendTelemetryTickAsync()
         {
@@ -546,8 +637,11 @@ namespace AndroidMirror
             {
                 long frames = Interlocked.Exchange(ref _framesInWindow, 0);
                 long bytes = Interlocked.Exchange(ref _bytesInWindow, 0);
-                _lastFps = (int)Math.Round(frames / 0.9);
-                _lastBitrateMbps = Math.Round((bytes * 8.0) / 0.9 / 1_000_000.0, 1);
+                long now = Stopwatch.GetTimestamp();
+                double seconds = Math.Max(0.1, Stopwatch.GetElapsedTime(_windowStart, now).TotalSeconds);
+                _windowStart = now;
+                _lastFps = (int)Math.Round(frames / seconds);
+                _lastBitrateMbps = Math.Round(bytes * 8.0 / seconds / 1_000_000.0, 1);
             }
 
             await BroadcastJsonAsync(new
@@ -624,7 +718,14 @@ namespace AndroidMirror
 
         private static async Task SendRawAsync(WebSocketClient client, byte[] data, WebSocketMessageType msgType, CancellationToken ct)
         {
-            await client.SendLock.WaitAsync(ct);
+            try
+            {
+                await client.SendLock.WaitAsync(ct);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
             try
             {
                 if (client.Socket.State == WebSocketState.Open)
@@ -642,6 +743,7 @@ namespace AndroidMirror
         public async ValueTask DisposeAsync()
         {
             _telemetryTimer.Dispose();
+            SaveSettings();
             await DisconnectAsync();
             _sessionLock.Dispose();
             _writeLock.Dispose();

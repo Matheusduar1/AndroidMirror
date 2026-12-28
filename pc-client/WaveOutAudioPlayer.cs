@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace AndroidMirror
 {
@@ -46,6 +47,9 @@ namespace AndroidMirror
             public IntPtr lpNext;
             public IntPtr reserved;
         }
+
+        [DllImport("winmm.dll")]
+        private static extern uint waveOutGetNumDevs();
 
         [DllImport("winmm.dll")]
         private static extern int waveOutOpen(
@@ -112,6 +116,8 @@ namespace AndroidMirror
         private volatile bool _muted;
         private volatile float _currentLevel;
         private bool _disposed;
+        private long _retryOpenAtMs;
+        private long _lastSubmitMs;
 
         public bool IsOpen { get; private set; }
         public string? LastError { get; private set; }
@@ -128,7 +134,11 @@ namespace AndroidMirror
             set => _muted = value;
         }
 
-        public float CurrentLevel => _currentLevel;
+        /// <summary>Nivel atual (0..1); zera sozinho quando o celular para de enviar audio.</summary>
+        public float CurrentLevel =>
+            Environment.TickCount64 - Interlocked.Read(ref _lastSubmitMs) > 400 ? 0f : _currentLevel;
+
+        public static bool HasOutputDevice => waveOutGetNumDevs() > 0;
 
         public bool EnsureOpen()
         {
@@ -141,6 +151,10 @@ namespace AndroidMirror
                 if (_hWaveOut != IntPtr.Zero)
                 {
                     return true;
+                }
+                if (Environment.TickCount64 < _retryOpenAtMs)
+                {
+                    return false;
                 }
 
                 var format = new WAVEFORMATEX
@@ -159,6 +173,7 @@ namespace AndroidMirror
                 {
                     LastError = $"waveOutOpen falhou (codigo {res})";
                     IsOpen = false;
+                    _retryOpenAtMs = Environment.TickCount64 + 1000;
                     return false;
                 }
 
@@ -283,9 +298,14 @@ namespace AndroidMirror
 
                 target.Submitted = true;
                 int writeRes = waveOutWrite(_hWaveOut, target.HeaderPtr, hdrSize);
+                Interlocked.Exchange(ref _lastSubmitMs, Environment.TickCount64);
                 if (writeRes != 0)
                 {
+                    // Placa de som removida ou trocada: fecha e reabre no proximo pacote.
                     target.Submitted = false;
+                    LastError = $"waveOutWrite falhou (codigo {writeRes})";
+                    CloseDevice();
+                    _retryOpenAtMs = Environment.TickCount64 + 1000;
                 }
             }
         }
@@ -321,26 +341,33 @@ namespace AndroidMirror
                     return;
                 }
                 _disposed = true;
-                _currentLevel = 0f;
-                IsOpen = false;
-
-                if (_hWaveOut != IntPtr.Zero)
-                {
-                    waveOutReset(_hWaveOut);
-                    if (_slots != null)
-                    {
-                        uint hdrSize = (uint)Marshal.SizeOf<WAVEHDR>();
-                        foreach (Slot slot in _slots)
-                        {
-                            waveOutUnprepareHeader(_hWaveOut, slot.HeaderPtr, hdrSize);
-                            slot.Free();
-                        }
-                        _slots = null;
-                    }
-                    waveOutClose(_hWaveOut);
-                    _hWaveOut = IntPtr.Zero;
-                }
+                CloseDevice();
             }
+        }
+
+        // Chamar sempre com _sync adquirido.
+        private void CloseDevice()
+        {
+            _currentLevel = 0f;
+            IsOpen = false;
+            if (_hWaveOut == IntPtr.Zero)
+            {
+                return;
+            }
+
+            waveOutReset(_hWaveOut);
+            if (_slots != null)
+            {
+                uint hdrSize = (uint)Marshal.SizeOf<WAVEHDR>();
+                foreach (Slot slot in _slots)
+                {
+                    waveOutUnprepareHeader(_hWaveOut, slot.HeaderPtr, hdrSize);
+                    slot.Free();
+                }
+                _slots = null;
+            }
+            waveOutClose(_hWaveOut);
+            _hWaveOut = IntPtr.Zero;
         }
     }
 }

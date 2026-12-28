@@ -27,6 +27,8 @@ namespace AndroidMirror
                 throw new InvalidOperationException($"adb.exe nao encontrado ({adbPath})");
             }
 
+            CheckInputValidation();
+
             string sampleDevices = """
                 List of devices attached
                 R58N123456A            device product:o1s model:SM_G991B device:o1s transport_id:1
@@ -51,8 +53,13 @@ namespace AndroidMirror
             }
 
             Console.WriteLine("[2/4] Testando WaveOutAudioPlayer (48kHz PCM + volume/mute)...");
-            using (var player = new WaveOutAudioPlayer())
+            if (!WaveOutAudioPlayer.HasOutputDevice)
             {
+                Console.WriteLine("      PULADO: este computador nao tem placa de som.");
+            }
+            else
+            {
+                using var player = new WaveOutAudioPlayer();
                 if (!player.EnsureOpen())
                 {
                     throw new InvalidOperationException($"Falha ao abrir WaveOutAudioPlayer: {player.LastError}");
@@ -162,6 +169,31 @@ namespace AndroidMirror
             }
 
             Console.WriteLine("SELF_TEST_PASSED");
+        }
+
+        private static void CheckInputValidation()
+        {
+            if (AdbService.NormalizeEndpoint(" 192.168.1.50 ", 5555) != "192.168.1.50:5555"
+                || AdbService.NormalizeEndpoint("192.168.1.50:41234", 5555) != "192.168.1.50:41234")
+            {
+                throw new InvalidOperationException("NormalizeEndpoint alterou um endereco valido.");
+            }
+            foreach (string bad in new[] { "", "-s", "1.2.3.4:99999", "1.2.3.4; reboot", "a b" })
+            {
+                try
+                {
+                    AdbService.NormalizeEndpoint(bad, 5555);
+                }
+                catch (ArgumentException)
+                {
+                    continue;
+                }
+                throw new InvalidOperationException($"NormalizeEndpoint aceitou um endereco invalido: '{bad}'");
+            }
+            if (AdbService.NormalizeAudioMode("MIC") != "mic" || AdbService.NormalizeAudioMode("none; reboot") != "output")
+            {
+                throw new InvalidOperationException("NormalizeAudioMode deixou passar um modo desconhecido.");
+            }
         }
 
         private static async Task WritePacketAsync(NetworkStream ns, byte type, byte[] payload)

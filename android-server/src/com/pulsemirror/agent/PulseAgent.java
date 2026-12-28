@@ -47,7 +47,7 @@ public final class PulseAgent {
                     try {
                         encoderRef.runLoop();
                     } catch (Throwable t) {
-                        writer.writeWarn("Erro no stream de video: " + t.getMessage());
+                        writer.writeWarn("Erro na captura de vídeo: " + t.getMessage());
                     } finally {
                         try {
                             client.close();

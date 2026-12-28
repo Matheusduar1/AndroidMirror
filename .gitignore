@@ -3,3 +3,4 @@ pc-client/obj/
 android-server/build/
 .vs/
 *.user
+dist/

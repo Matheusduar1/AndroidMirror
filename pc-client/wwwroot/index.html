@@ -69,9 +69,9 @@
           <h2>Qualidade do Vídeo</h2>
         </div>
         <select id="qualitySelect" class="input-select">
-          <option value="fast">Rápido (720p · 4 Mbps · 60 FPS)</option>
-          <option value="balanced" selected>Equilibrado (1080p · 8 Mbps · 60 FPS)</option>
-          <option value="max">Máximo (Nativo · 16 Mbps · 60 FPS)</option>
+          <option value="fast">Rápido (720p · 4 Mbps)</option>
+          <option value="balanced" selected>Equilibrado (1080p · 8 Mbps)</option>
+          <option value="max">Máximo (Nativo · 16 Mbps)</option>
         </select>
         <button id="btnConnect" class="btn-primary full-width">Iniciar Espelhamento</button>
       </section>
@@ -88,8 +88,14 @@
       <div class="stage-wrap">
         <div id="placeholder" class="placeholder">
           <div class="placeholder-icon">📱</div>
-          <h3>Conecte seu Android por USB ou Wi-Fi</h3>
-          <p>Ative a <strong>Depuração USB</strong> nas Opções do Desenvolvedor, selecione o aparelho ao lado e clique em <strong>Iniciar Espelhamento</strong>.</p>
+          <h3>Conecte seu Android</h3>
+          <ol class="steps">
+            <li>No celular, abra <strong>Configurações → Sobre o telefone</strong> e toque 7 vezes em <strong>Número da versão</strong>.</li>
+            <li>Em <strong>Opções do desenvolvedor</strong>, ative a <strong>Depuração USB</strong>.</li>
+            <li>Ligue o cabo USB e toque em <strong>Permitir</strong> no aviso que aparece no celular.</li>
+            <li>Clique em <strong>Iniciar Espelhamento</strong>.</li>
+          </ol>
+          <p class="hint">Xiaomi, Redmi e POCO: ative também <strong>Depuração USB (Configurações de segurança)</strong> para controlar pelo PC.</p>
           <p id="decoderCheck" class="decoder-note"></p>
         </div>
 

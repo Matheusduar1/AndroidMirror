@@ -31,10 +31,16 @@
   const toastBox = document.getElementById("toastBox");
   const btnScreenshot = document.getElementById("btnScreenshot");
   const btnFullscreen = document.getElementById("btnFullscreen");
+  const stageWrap = document.querySelector(".stage-wrap");
+  const quickBar = document.querySelector(".quick-bar");
+
+  const PACKET_CONFIG = 0x02;
+  const PACKET_KEYFRAME = 0x03;
 
   const QUALITY_PRESETS = {
-    fast: { maxSize: 720, bitrate: 4000000, maxFps: 60 },
-    balanced: { maxSize: 1280, bitrate: 8000000, maxFps: 60 },
+    // maxSize limita o lado maior: 1280 = classe 720p, 1920 = classe 1080p, 0 = resolução nativa
+    fast: { maxSize: 1280, bitrate: 4000000, maxFps: 60 },
+    balanced: { maxSize: 1920, bitrate: 8000000, maxFps: 60 },
     max: { maxSize: 0, bitrate: 16000000, maxFps: 60 }
   };
 
@@ -55,20 +61,30 @@
     " ": 62
   };
 
+  // Atalhos repassados ao Android como Ctrl+tecla (selecionar tudo, copiar, recortar, desfazer)
+  const CTRL_KEY_MAP = { a: 29, c: 31, x: 52, z: 54 };
+  const META_SHIFT = 0x41;
+  const META_CTRL = 0x3000;
+
   let ws = null;
   let connected = false;
+  let connecting = false;
+  let settingsLoaded = false;
   let muted = false;
   let decoder = null;
-  let decoderReady = false;
+  let decoderGeneration = 0;
+  let configuring = false;
+  let codecUnsupported = false;
+  let pendingPackets = [];
   let waitingKeyframe = true;
   let frameTs = 0;
   let toastTimer = null;
   let activePointerId = null;
 
   if (typeof VideoDecoder !== "undefined" && window.isSecureContext) {
-    decoderCheck.textContent = "Decodificador GPU WebCodecs ativo.";
+    decoderCheck.textContent = "";
   } else {
-    decoderCheck.textContent = "Aviso: WebCodecs indisponível neste navegador.";
+    decoderCheck.textContent = "Este navegador não consegue exibir o vídeo. Use Chrome ou Edge atualizado.";
   }
 
   function showToast(message, kind = "info") {
@@ -95,6 +111,7 @@
     };
 
     ws.onclose = () => {
+      lastDevicesJson = "";
       statusText.textContent = "Reconectando UI...";
       setTimeout(connectWebSocket, 1000);
     };
@@ -123,6 +140,12 @@
         if (typeof msg.muted === "boolean") {
           setMuteUi(msg.muted);
         }
+        if (msg.settings && !settingsLoaded) {
+          settingsLoaded = true;
+          selectIfExists(qualitySelect, msg.settings.quality);
+          selectIfExists(audioModeSelect, msg.settings.audioMode);
+          wifiEndpoint.value = msg.settings.wifiEndpoint || "";
+        }
         if (msg.width && msg.height) {
           applyMeta(msg.width, msg.height, msg.audioActive, msg.model);
         }
@@ -146,13 +169,41 @@
         break;
 
       case "error":
+        // Um erro de Wi-Fi/ADB durante o espelhamento não significa que a sessão caiu.
         showToast(msg.message, "error");
-        setConnectedState(false);
+        if (connecting) {
+          setConnectedState(false);
+        }
         break;
     }
   }
 
+  function selectIfExists(select, value) {
+    if ([...select.options].some((o) => o.value === value)) {
+      select.value = value;
+    }
+  }
+
+  function describeDeviceState(state, transport) {
+    switch (state) {
+      case "device": return transport;
+      case "unauthorized": return "Autorize na tela do celular";
+      case "offline": return "Offline: reconecte o cabo";
+      case "authorizing":
+      case "connecting": return "Conectando...";
+      default: return state;
+    }
+  }
+
+  let lastDevicesJson = "";
+
   function renderDevices(devices) {
+    // Recriar a lista sem necessidade fecharia o seletor enquanto o usuário escolhe.
+    const json = JSON.stringify(devices);
+    if (json === lastDevicesJson) {
+      return;
+    }
+    lastDevicesJson = json;
     const prev = deviceSelect.value;
     deviceSelect.innerHTML = "";
     if (devices.length === 0) {
@@ -171,10 +222,7 @@
       const opt = document.createElement("option");
       opt.value = serial;
       opt.dataset.state = state;
-      const statusLabel = state === "device"
-        ? transport
-        : (state === "unauthorized" ? "Autorize na tela do celular" : state);
-      opt.textContent = `${model} (${statusLabel}) — ${serial}`;
+      opt.textContent = `${model} (${describeDeviceState(state, transport)}) — ${serial}`;
       deviceSelect.appendChild(opt);
     }
     if (prev && [...deviceSelect.options].some((o) => o.value === prev)) {
@@ -184,6 +232,8 @@
 
   function setConnectedState(isConn) {
     connected = isConn;
+    connecting = false;
+    btnConnect.disabled = false;
     btnConnect.textContent = isConn ? "Encerrar Espelhamento" : "Iniciar Espelhamento";
     btnConnect.classList.toggle("connected", isConn);
     statusText.textContent = isConn ? "Espelhando" : "Pronto";
@@ -207,6 +257,7 @@
       resText.textContent = `${width} × ${height}`;
       placeholder.classList.add("hidden");
       canvas.classList.remove("hidden");
+      fitCanvas();
     }
     if (model) {
       modelText.textContent = model;
@@ -216,7 +267,9 @@
   }
 
   function resetDecoder() {
-    decoderReady = false;
+    decoderGeneration++;
+    configuring = false;
+    pendingPackets = [];
     waitingKeyframe = true;
     if (decoder) {
       try {
@@ -244,11 +297,18 @@
     return "avc1.42E02A";
   }
 
-  async function ensureDecoderConfigured(configPayload) {
+  // isConfigSupported() é assíncrono. Pacotes que chegam durante a configuração ficam em
+  // pendingPackets e são processados depois, em ordem, para não perder o primeiro keyframe.
+  async function configureDecoder(configPayload, firstPacket) {
+    resetDecoder();
     if (typeof VideoDecoder === "undefined") {
       return;
     }
-    resetDecoder();
+    const generation = decoderGeneration;
+    configuring = true;
+    if (firstPacket) {
+      pendingPackets.push(firstPacket);
+    }
 
     const codec = extractAvcCodec(configPayload);
     const candidates = [
@@ -268,8 +328,15 @@
       } catch {}
     }
 
+    if (generation !== decoderGeneration) {
+      return; // sessão encerrada ou reconfigurada enquanto esperávamos
+    }
+    configuring = false;
+
     if (!chosen) {
-      showToast("Codec H.264 não suportado pelo WebCodecs.", "error");
+      codecUnsupported = true;
+      pendingPackets = [];
+      showToast("Este PC não consegue decodificar o vídeo H.264 do celular.", "error");
       return;
     }
 
@@ -279,6 +346,7 @@
           if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
             canvas.width = frame.displayWidth;
             canvas.height = frame.displayHeight;
+            fitCanvas();
           }
           ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
         } finally {
@@ -291,10 +359,11 @@
         sendJson({ cmd: "requestIdr" });
       }
     });
-
     decoder.configure(chosen);
-    decoderReady = true;
-    waitingKeyframe = true;
+
+    const queued = pendingPackets;
+    pendingPackets = [];
+    queued.forEach(handleBinaryPacket);
   }
 
   function handleBinaryPacket(packet) {
@@ -304,44 +373,45 @@
     const type = packet[0];
     const payload = packet.subarray(1);
 
-    if (type === 0x02) {
-      void ensureDecoderConfigured(payload);
+    if (type === PACKET_CONFIG) {
+      codecUnsupported = false;
+      void configureDecoder(payload);
+      return;
+    }
+    if (codecUnsupported) {
+      return;
+    }
+    if (configuring) {
+      pendingPackets.push(packet);
       return;
     }
 
-    if (!decoder || !decoderReady || decoder.state !== "configured") {
-      if (type === 0x03) {
-        void ensureDecoderConfigured(payload).then(() => decodeChunk(true, payload));
+    const isKey = type === PACKET_KEYFRAME;
+    if (!decoder || decoder.state !== "configured") {
+      if (isKey) {
+        void configureDecoder(payload, packet); // o keyframe carrega SPS/PPS
       }
       return;
     }
-
-    const isKey = type === 0x03;
     if (waitingKeyframe && !isKey) {
       return;
     }
-
     if (!isKey && decoder.decodeQueueSize > 8) {
       waitingKeyframe = true;
       sendJson({ cmd: "requestIdr" });
       return;
     }
-
     decodeChunk(isKey, payload);
   }
 
   function decodeChunk(isKey, payload) {
-    if (!decoder || !decoderReady || decoder.state !== "configured") {
-      return;
-    }
     try {
       frameTs += 16666;
-      const chunk = new EncodedVideoChunk({
+      decoder.decode(new EncodedVideoChunk({
         type: isKey ? "key" : "delta",
         timestamp: frameTs,
         data: payload
-      });
-      decoder.decode(chunk);
+      }));
       if (isKey) {
         waitingKeyframe = false;
       }
@@ -349,6 +419,19 @@
       waitingKeyframe = true;
       sendJson({ cmd: "requestIdr" });
     }
+  }
+
+  // Ajusta a imagem ao espaço livre mantendo a proporção (também amplia vídeos menores que a janela).
+  function fitCanvas() {
+    if (!canvas.width || !canvas.height || canvas.classList.contains("hidden")) {
+      return;
+    }
+    const gap = 12;
+    const availW = stageWrap.clientWidth - quickBar.offsetWidth - gap;
+    const availH = stageWrap.clientHeight;
+    const scale = Math.min(availW / canvas.width, availH / canvas.height);
+    canvas.style.width = `${Math.max(1, Math.floor(canvas.width * scale))}px`;
+    canvas.style.height = `${Math.max(1, Math.floor(canvas.height * scale))}px`;
   }
 
   function mapCanvasPoint(ev) {
@@ -432,13 +515,17 @@
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "v") {
       return; // handled by paste event
     }
-    const androidKey = KEY_MAP[ev.key];
+    // AltGr chega como Ctrl+Alt no Windows, mas serve para digitar (ex.: "/" e "?" no ABNT2)
+    const altGr = ev.getModifierState("AltGraph") || (ev.ctrlKey && ev.altKey);
+    const ctrl = ev.ctrlKey && !altGr;
+    const androidKey = KEY_MAP[ev.key] || (ctrl && !ev.altKey ? CTRL_KEY_MAP[ev.key.toLowerCase()] : 0);
     if (androidKey) {
       ev.preventDefault();
-      sendJson({ cmd: "key", action: 2, keyCode: androidKey });
+      const metaState = (ev.shiftKey ? META_SHIFT : 0) | (ctrl ? META_CTRL : 0);
+      sendJson({ cmd: "key", action: 2, keyCode: androidKey, metaState });
       return;
     }
-    if (ev.key.length === 1 && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+    if (ev.key.length === 1 && (altGr || (!ev.ctrlKey && !ev.altKey && !ev.metaKey))) {
       ev.preventDefault();
       sendJson({ cmd: "text", text: ev.key });
     }
@@ -460,6 +547,13 @@
     btnMute.textContent = muted ? "Mudo" : "Som Ativo";
   }
 
+  function saveSettings() {
+    sendJson({ cmd: "saveSettings", quality: qualitySelect.value, audioMode: audioModeSelect.value });
+  }
+
+  qualitySelect.addEventListener("change", saveSettings);
+  audioModeSelect.addEventListener("change", saveSettings);
+
   btnRefresh.addEventListener("click", () => sendJson({ cmd: "listDevices" }));
   btnToggleIp.addEventListener("click", () => wifiPanel.classList.toggle("hidden"));
 
@@ -469,12 +563,14 @@
       showToast("Selecione um aparelho conectado por USB.", "warn");
       return;
     }
+    showToast("Ativando Wi-Fi no celular...");
     sendJson({ cmd: "enableWifi", serial });
   });
 
   btnConnectIp.addEventListener("click", () => {
     const endpoint = wifiEndpoint.value.trim();
     if (!endpoint) return;
+    showToast(`Conectando em ${endpoint}...`);
     sendJson({ cmd: "connectWifi", endpoint });
   });
 
@@ -503,16 +599,24 @@
     }
     const serial = deviceSelect.value;
     if (!serial) {
-      showToast("Nenhum aparelho selecionado.", "warn");
+      showToast("Nenhum aparelho detectado. Confira o cabo e a Depuração USB.", "warn");
       return;
     }
-    const selectedOpt = deviceSelect.selectedOptions?.[0];
-    if (selectedOpt?.dataset?.state === "unauthorized") {
+    const deviceState = deviceSelect.selectedOptions?.[0]?.dataset?.state;
+    if (deviceState === "unauthorized") {
       showToast("Aceite o aviso 'Permitir depuração USB' na tela do celular.", "warn");
       return;
     }
+    if (deviceState !== "device") {
+      showToast("O aparelho não está pronto. Desconecte e reconecte o cabo.", "warn");
+      return;
+    }
     const q = QUALITY_PRESETS[qualitySelect.value] || QUALITY_PRESETS.balanced;
+    connecting = true;
+    btnConnect.disabled = true;
+    btnConnect.textContent = "Conectando...";
     statusText.textContent = "Conectando...";
+    saveSettings();
     sendJson({
       cmd: "connect",
       serial,
@@ -528,8 +632,11 @@
       if (!connected) return;
       const keyCode = Number(btn.getAttribute("data-key"));
       sendJson({ cmd: "key", action: 2, keyCode });
+      canvas.focus(); // o teclado continua indo para o celular depois do clique
     });
   });
+
+  new ResizeObserver(fitCanvas).observe(stageWrap);
 
   btnScreenshot.addEventListener("click", () => {
     if (!connected || canvas.width === 0) return;
@@ -549,7 +656,7 @@
 
   connectWebSocket();
   setInterval(() => {
-    if (!connected) {
+    if (!connected && !connecting) {
       sendJson({ cmd: "listDevices" });
     }
   }, 2500);

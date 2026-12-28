@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -17,10 +18,83 @@ namespace AndroidMirror
     public static class Program
     {
         [DllImport("kernel32.dll")]
-        private static extern bool FreeConsole();
+        private static extern bool AttachConsole(int processId);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int command);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr hWnd);
+
+        private const int AttachParentProcess = -1;
+        private const int SwRestore = 9;
+
+        // Tambem usado pelo instalador (AppMutex) para saber se o app esta aberto.
+        private const string InstanceMutexName = "PulseMirror.SingleInstance";
 
         [STAThread]
         public static int Main(string[] args)
+        {
+            bool headless = HasFlag(args, "--headless");
+            if (headless || HasFlag(args, "--self-test") || HasFlag(args, "--probe-device"))
+            {
+                AttachConsole(AttachParentProcess);
+                return RunConsoleMode(args, headless);
+            }
+
+            using var instanceMutex = new Mutex(true, InstanceMutexName, out bool isFirstInstance);
+            if (!isFirstInstance)
+            {
+                FocusExistingWindow();
+                return 0;
+            }
+
+            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            try
+            {
+                return RunApp(args, headless: false);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    $"O PulseMirror encontrou um erro e precisa fechar:\n\n{ex.Message}",
+                    "PulseMirror",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+                return 1;
+            }
+        }
+
+        private static bool HasFlag(string[] args, string flag) =>
+            args.Any(a => string.Equals(a, flag, StringComparison.OrdinalIgnoreCase));
+
+        private static void FocusExistingWindow()
+        {
+            using var current = Process.GetCurrentProcess();
+            foreach (Process other in Process.GetProcessesByName(current.ProcessName))
+            {
+                using (other)
+                {
+                    IntPtr handle = other.Id == current.Id ? IntPtr.Zero : other.MainWindowHandle;
+                    if (handle != IntPtr.Zero)
+                    {
+                        if (IsIconic(handle))
+                        {
+                            ShowWindow(handle, SwRestore);
+                        }
+                        SetForegroundWindow(handle);
+                        return;
+                    }
+                }
+            }
+        }
+
+        private static int RunConsoleMode(string[] args, bool headless)
         {
             if (args.Any(a => string.Equals(a, "--self-test", StringComparison.OrdinalIgnoreCase)))
             {
@@ -49,21 +123,23 @@ namespace AndroidMirror
                 }
             }
 
-            bool headless = args.Any(a => string.Equals(a, "--headless", StringComparison.OrdinalIgnoreCase));
-            bool noConsole = args.Any(a => string.Equals(a, "--no-console", StringComparison.OrdinalIgnoreCase));
+            return RunApp(args, headless);
+        }
+
+        private static int RunApp(string[] args, bool headless)
+        {
             int requestedPort = ParsePortArg(args);
             int port = requestedPort > 0 ? requestedPort : FindFreePort();
 
-            if (noConsole && !headless)
-            {
-                FreeConsole();
-            }
-
             var adb = new AdbService();
             using var audioPlayer = new WaveOutAudioPlayer();
-            var session = new MirrorSessionManager(adb, audioPlayer);
+            var session = new MirrorSessionManager(adb, audioPlayer, AppSettings.Load());
 
-            var builder = WebApplication.CreateBuilder(Array.Empty<string>());
+            var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+            {
+                // Sem isto o ASP.NET usa (e monitora) a pasta de onde o app foi chamado.
+                ContentRootPath = AppContext.BaseDirectory
+            });
             builder.Logging.ClearProviders();
             builder.WebHost.UseUrls($"http://127.0.0.1:{port}");
 
@@ -78,6 +154,22 @@ namespace AndroidMirror
             {
                 wwwroot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "wwwroot"));
             }
+
+            // O servidor e so para esta interface: outros sites abertos no navegador nao podem
+            // conversar com ele (nem via DNS rebinding) e assim controlar o celular.
+            app.Use(async (context, next) =>
+            {
+                string host = context.Request.Host.Host;
+                string origin = context.Request.Headers.Origin.ToString();
+                bool hostAllowed = host == "127.0.0.1" || host == "localhost";
+                bool originAllowed = origin.Length == 0 || origin == $"http://{context.Request.Host}";
+                if (!hostAllowed || !originAllowed)
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    return;
+                }
+                await next(context);
+            });
 
             var fileProvider = new PhysicalFileProvider(wwwroot);
             app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = fileProvider });
@@ -102,7 +194,7 @@ namespace AndroidMirror
             }));
 
             app.StartAsync().GetAwaiter().GetResult();
-            string url = $"http://localhost:{port}";
+            string url = $"http://127.0.0.1:{port}";
 
             if (headless)
             {
@@ -118,12 +210,11 @@ namespace AndroidMirror
             }
             else
             {
-                Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
                 Application.Run(new MirrorForm(url));
             }
 
             session.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            adb.ShutdownOwnedServerAsync().GetAwaiter().GetResult();
             app.StopAsync().GetAwaiter().GetResult();
             app.DisposeAsync().AsTask().GetAwaiter().GetResult();
             return 0;

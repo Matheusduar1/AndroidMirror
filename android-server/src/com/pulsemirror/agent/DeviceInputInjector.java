@@ -226,7 +226,7 @@ public final class DeviceInputInjector {
                 long now = System.currentTimeMillis();
                 if (now - lastPermWarnMs > 5000) {
                     lastPermWarnMs = now;
-                    writer.writeWarn("Toque bloqueado pela ROM: ative 'Depuracao USB (Configuracoes de seguranca)' nas Opcoes do Desenvolvedor.");
+                    writer.writeWarn("Toque bloqueado pela ROM: ative 'Depuração USB (Configurações de segurança)' nas Opções do desenvolvedor.");
                 }
             }
         } catch (Throwable ignored) {

@@ -160,6 +160,17 @@ button {
   background: var(--accent-hover);
 }
 
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+button:focus-visible,
+.slider:focus-visible {
+  outline: 2px solid var(--accent-hover);
+  outline-offset: 2px;
+}
+
 .btn-primary.connected {
   background: var(--danger);
 }
@@ -299,6 +310,22 @@ button {
   line-height: 1.5;
 }
 
+.steps {
+  margin: 0 0 10px;
+  padding-left: 20px;
+  text-align: left;
+  line-height: 1.6;
+}
+
+.placeholder strong {
+  color: var(--text);
+}
+
+.placeholder .hint {
+  font-size: 12px;
+  text-align: left;
+}
+
 .decoder-note {
   font-size: 11px;
   color: #6b7897;
@@ -306,8 +333,7 @@ button {
 }
 
 #screenCanvas {
-  max-width: calc(100% - 64px);
-  max-height: 100%;
+  flex: none;
   border-radius: 14px;
   background: #000;
   box-shadow: 0 20px 55px rgba(0, 0, 0, 0.65);

@@ -43,13 +43,13 @@ public final class PcmAudioCapturer {
                 recorder = initPlaybackOrFallback(true, writer);
             } else {
                 if (Build.VERSION.SDK_INT < 30) {
-                    writer.writeWarn("Audio interno requer Android 11+. Use o modo Microfone ou apenas video.");
+                    writer.writeWarn("Áudio interno requer Android 11+. Use o modo Microfone ou Sem Áudio.");
                     return false;
                 }
                 recorder = initOutputWithFallbacks();
             }
         } catch (Throwable t) {
-            writer.writeWarn("Nao foi possivel capturar audio neste aparelho: " + t.getMessage());
+            writer.writeWarn("Não foi possível capturar áudio neste aparelho: " + t.getMessage());
             stop();
             return false;
         }
@@ -89,14 +89,14 @@ public final class PcmAudioCapturer {
                 policyRecord.startRecording();
                 return policyRecord;
             } catch (Throwable t) {
-                writer.writeWarn("Audio PC+Celular indisponivel nesta ROM (" + t.getMessage() + "), tentando audio interno padrao.");
+                writer.writeWarn("Áudio PC + Celular indisponível neste aparelho (" + t.getMessage() + "), usando o áudio interno padrão.");
                 unregisterAudioPolicy();
             }
         } else {
-            writer.writeWarn("Audio simultaneo PC+Celular requer Android 13+; usando modo padrao.");
+            writer.writeWarn("Áudio PC + Celular requer Android 13+; usando o modo padrão.");
         }
         if (Build.VERSION.SDK_INT < 30) {
-            throw new IllegalStateException("Audio interno requer Android 11+");
+            throw new IllegalStateException("Áudio interno requer Android 11+");
         }
         return initOutputWithFallbacks();
     }
@@ -152,7 +152,7 @@ public final class PcmAudioCapturer {
                     }
                 }
             }
-            throw new IllegalStateException("Android 11 exige a tela desbloqueada ao iniciar audio interno.", lastError);
+            throw new IllegalStateException("no Android 11, desbloqueie a tela do celular antes de iniciar", lastError);
         } finally {
             runShellQuiet("am", "force-stop", ShellRuntimeBridge.SHELL_PACKAGE);
         }

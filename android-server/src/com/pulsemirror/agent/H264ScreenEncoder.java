@@ -12,7 +12,11 @@ import java.nio.ByteBuffer;
 
 public final class H264ScreenEncoder {
 
-    private final int maxSize;
+    /** Tamanhos (lado maior) tentados quando o encoder do aparelho recusa a resolucao pedida. */
+    private static final int[] FALLBACK_SIZES = {1920, 1280, 1024, 800};
+    private static final int MAX_CODEC_ERRORS = 10;
+
+    private volatile int maxSize;
     private final int bitrate;
     private final int maxFps;
     private final FrameChannelWriter writer;
@@ -71,9 +75,9 @@ public final class H264ScreenEncoder {
         currentPhysW = info.width;
         currentPhysH = info.height;
 
-        int[] dims = computeVideoSize(info.width, info.height, maxSize);
-        writer.writeMeta(dims[0], dims[1], audioActive, deviceModel);
-        startPipeline(info, dims[0], dims[1]);
+        startWithFallback(info);
+        boolean gotFrame = false;
+        int codecErrors = 0;
 
         MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
         long lastCheckMs = System.currentTimeMillis();
@@ -94,10 +98,10 @@ public final class H264ScreenEncoder {
                         currentPhysW = cur.width;
                         currentPhysH = cur.height;
 
-                        dims = computeVideoSize(cur.width, cur.height, maxSize);
                         releasePipeline();
-                        writer.writeMeta(dims[0], dims[1], audioActive, deviceModel);
-                        startPipeline(cur, dims[0], dims[1]);
+                        startWithFallback(cur);
+                        gotFrame = false;
+                        codecErrors = 0;
                     }
                 }
 
@@ -112,6 +116,16 @@ public final class H264ScreenEncoder {
                     index = codec.dequeueOutputBuffer(bufferInfo, 10_000);
                 } catch (IllegalStateException e) {
                     Thread.sleep(20);
+                    if (running && ++codecErrors >= MAX_CODEC_ERRORS) {
+                        // Encoder morreu: sem nenhum quadro ate aqui, a causa provavel e a resolucao.
+                        releasePipeline();
+                        if (!gotFrame && !reduceMaxSize(Math.max(currentPhysW, currentPhysH))) {
+                            throw e;
+                        }
+                        startWithFallback(DisplayBridge.queryDisplay(0));
+                        gotFrame = false;
+                        codecErrors = 0;
+                    }
                     continue;
                 }
 
@@ -123,11 +137,15 @@ public final class H264ScreenEncoder {
                             buf.limit(bufferInfo.offset + bufferInfo.size);
                             byte[] data = new byte[bufferInfo.size];
                             buf.get(data);
+                            codecErrors = 0;
 
                             if ((bufferInfo.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
                                 cachedSpsPps = data;
                                 writer.writePacket(FrameChannelWriter.TYPE_VIDEO_CONFIG, data, 0, data.length);
-                            } else if ((bufferInfo.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) {
+                                continue;
+                            }
+                            gotFrame = true;
+                            if ((bufferInfo.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) {
                                 byte[] payload = ensureSpsPpsPrefix(data, cachedSpsPps);
                                 writer.writePacket(FrameChannelWriter.TYPE_VIDEO_KEYFRAME, payload, 0, payload.length);
                             } else {
@@ -144,17 +162,51 @@ public final class H264ScreenEncoder {
         }
     }
 
+    /** Inicia a captura; se o encoder recusar o tamanho, tenta resolucoes menores. */
+    private void startWithFallback(DisplayBridge.DisplayMetricsInfo info) throws Exception {
+        while (true) {
+            int[] dims = computeVideoSize(info.width, info.height, maxSize);
+            try {
+                startPipeline(info, dims[0], dims[1]);
+                writer.writeMeta(dims[0], dims[1], audioActive, deviceModel);
+                return;
+            } catch (IOException e) {
+                throw e;
+            } catch (Exception e) {
+                if (!running || !reduceMaxSize(Math.max(info.width, info.height))) {
+                    throw e;
+                }
+                writer.writeWarn("O celular não suporta gravar " + dims[0] + "x" + dims[1]
+                        + "; usando uma resolução menor.");
+            }
+        }
+    }
+
+    private boolean reduceMaxSize(int physMajor) {
+        int current = maxSize > 0 ? Math.min(maxSize, physMajor) : physMajor;
+        for (int size : FALLBACK_SIZES) {
+            if (size < current) {
+                maxSize = size;
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void startPipeline(DisplayBridge.DisplayMetricsInfo info, int width, int height) throws Exception {
         cachedSpsPps = null;
         MediaCodec codec = createAndConfigureCodec(width, height);
-        Surface surface = codec.createInputSurface();
-        DisplayBridge.MirrorSurfaceHandle display = DisplayBridge.attachMirrorSurface(
-                "pulsemirror", width, height, 0, surface, info);
-        codec.start();
-
+        // Publicado antes de continuar para que releasePipeline() limpe tudo se algo falhar no meio.
         activeCodec = codec;
-        activeSurface = surface;
-        activeDisplay = display;
+        try {
+            Surface surface = codec.createInputSurface();
+            activeSurface = surface;
+            activeDisplay = DisplayBridge.attachMirrorSurface("pulsemirror", width, height, 0, surface, info);
+            codec.start();
+        } catch (Exception e) {
+            releasePipeline();
+            throw e;
+        }
     }
 
     private void releasePipeline() {
@@ -211,6 +263,8 @@ public final class H264ScreenEncoder {
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
         format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
         if (lowLatencyHints) {
+            // KEY_FRAME_RATE e so uma dica: sem isto, telas de 90/120 Hz enviam quadros demais.
+            format.setFloat("max-fps-to-encoder", maxFps);
             if (Build.VERSION.SDK_INT >= 29) {
                 format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
             }
